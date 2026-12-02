@@ -4,6 +4,7 @@ local STATUS_COLORS = {
     working = "primary",
     done = "tertiary",
     idle = "secondary",
+    unknown = "on_surface_variant",
     shell = "on_surface_variant",
 }
 
@@ -30,12 +31,15 @@ local STATUS_GLYPHS = {
     working = "player-play",
     done = "circle-check",
     idle = "moon",
+    unknown = "terminal-2",
     shell = "terminal-2",
 }
 
 local closeButton = true
 local pendingSeq = nil
 local errorKey = nil
+local shellsExpanded = false
+local hoveredKey = nil
 local render
 
 local function fallbackSnapshot()
@@ -74,79 +78,139 @@ local function sendFocusAction(paneId)
     })
 end
 
-local function entrySubtitle(entry, title)
-    local parts = {}
+local function agentMeta(entry, title)
+    local dir = type(entry.dir) == "string" and entry.dir or ""
+    if dir == "" then
+        return ""
+    end
+    local dirLower = string.lower(dir)
     local workspaceLower = type(entry.workspace) == "string" and string.lower(entry.workspace) or ""
     local titleLower = string.lower(title)
-    if type(entry.tab) == "string" and entry.tab ~= "" and string.lower(entry.tab) ~= titleLower then
-        table.insert(parts, entry.tab)
+    if dirLower == workspaceLower or dirLower == titleLower then
+        return ""
     end
-    if
-        type(entry.dir) == "string"
-        and entry.dir ~= ""
-        and string.lower(entry.dir) ~= workspaceLower
-        and string.lower(entry.dir) ~= titleLower
-    then
-        table.insert(parts, entry.dir)
+    return dir
+end
+
+local function shellMeta(entry, title)
+    local parts = {}
+    local titleLower = string.lower(title)
+    local workspace = type(entry.workspace) == "string" and entry.workspace or ""
+    local workspaceLower = string.lower(workspace)
+    if workspace ~= "" and workspaceLower ~= titleLower then
+        table.insert(parts, workspace)
     end
-    table.insert(parts, entry.pane_id)
+    local dir = type(entry.dir) == "string" and entry.dir or ""
+    if dir ~= "" then
+        local dirLower = string.lower(dir)
+        if dirLower ~= titleLower and dirLower ~= workspaceLower then
+            table.insert(parts, dir)
+        end
+    end
     return table.concat(parts, " · ")
 end
 
-local function entryRow(entry)
-    local title = entry.name ~= "" and entry.name or entry.pane_id
-    local label = noctalia.tr("item_" .. entry.status)
-    local subtitle = entrySubtitle(entry, title)
-    local variant = entry.status == "blocked" and "outline" or "ghost"
-    local color = STATUS_COLORS[entry.status] or "on_surface_variant"
-    local text = title .. " (" .. label .. ") · " .. subtitle
+local function entryTooltip(entry)
+    local parts = {}
+    if type(entry.tab) == "string" and entry.tab ~= "" then
+        table.insert(parts, noctalia.tr("tooltip_tab") .. ": " .. entry.tab)
+    end
+    if type(entry.dir) == "string" and entry.dir ~= "" then
+        table.insert(parts, noctalia.tr("tooltip_dir") .. ": " .. entry.dir)
+    end
+    if type(entry.pane_id) == "string" and entry.pane_id ~= "" then
+        table.insert(parts, noctalia.tr("tooltip_id") .. ": " .. entry.pane_id)
+    end
+    return table.concat(parts, " · ")
+end
 
-    return ui.row({ gap = 8, align = "center" }, {
+local function entryRow(entry, isShell)
+    local title = entry.name ~= "" and entry.name or entry.pane_id
+    local meta = if isShell then shellMeta(entry, title) else agentMeta(entry, title)
+    local color = STATUS_COLORS[entry.status] or "on_surface_variant"
+    local rowKey = "entry-" .. entry.pane_id
+    local isHovered = hoveredKey == rowKey
+    local isFocused = entry.focused == true
+    local isBlocked = entry.status == "blocked"
+
+    local fill = nil
+    if isHovered then
+        fill = "surface_container_highest/0.75"
+    elseif isFocused then
+        fill = "primary/0.16"
+    elseif isBlocked then
+        fill = "error/0.10"
+    end
+
+    local border = nil
+    local borderWidth = nil
+    if isBlocked then
+        border = "error/0.6"
+        borderWidth = 1
+    elseif isFocused then
+        border = "primary/0.45"
+        borderWidth = 1
+    end
+
+    local leftChildren = {
+        ui.label({
+            text = title,
+            fontSize = 13,
+            fontWeight = if isShell then "normal" else "bold",
+            color = "on_surface",
+            maxLines = 1,
+            flexGrow = if meta == "" then 1 else nil,
+        }),
+    }
+    if meta ~= "" then
+        table.insert(leftChildren, ui.label({
+            text = meta,
+            fontSize = 12,
+            color = "on_surface_variant",
+            maxLines = 1,
+            flexGrow = 1,
+        }))
+    end
+
+    local rowChildren = {
         ui.glyph({
             name = STATUS_GLYPHS[entry.status] or "terminal-2",
             size = 16,
             color = color,
         }),
-        ui.button({
-            key = "entry-" .. entry.pane_id,
-            text = text,
-            enabled = pendingSeq == nil,
-            selected = entry.focused == true,
-            contentAlign = "start",
-            variant = variant,
-            flexGrow = 1,
-            tooltip = noctalia.tr("panel_focus_hint"),
-            onClick = function()
-                sendFocusAction(entry.pane_id)
-            end,
-        }),
-    })
-end
+        ui.row({ gap = 6, align = "center", flexGrow = 1, clip = true }, leftChildren),
+    }
 
-local function summaryText(counts)
-    local parts = {}
-    if (counts.blocked or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_blocked", { count = tostring(counts.blocked) }))
+    if not isShell then
+        table.insert(rowChildren, ui.label({
+            text = noctalia.tr("item_" .. entry.status),
+            fontSize = 11,
+            fontWeight = "bold",
+            color = color,
+            maxLines = 1,
+        }))
     end
-    if (counts.working or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_working", { count = tostring(counts.working) }))
-    end
-    if (counts.done or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_done", { count = tostring(counts.done) }))
-    end
-    if (counts.idle or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_idle", { count = tostring(counts.idle) }))
-    end
-    if (counts.unknown or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_unknown", { count = tostring(counts.unknown) }))
-    end
-    if (counts.shells or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_shells", { count = tostring(counts.shells) }))
-    end
-    if #parts == 0 then
-        return noctalia.tr("panel_empty")
-    end
-    return table.concat(parts, " · ")
+
+    return ui.row({
+        key = rowKey,
+        gap = 8,
+        paddingH = 8,
+        paddingV = 6,
+        minHeight = 32,
+        radius = 6,
+        align = "center",
+        fill = fill,
+        border = border,
+        borderWidth = borderWidth,
+        opacity = if pendingSeq ~= nil then 0.6 else 1,
+        tooltip = entryTooltip(entry),
+        onHover = "onRowHover",
+        onClick = if pendingSeq == nil
+            then function()
+                sendFocusAction(entry.pane_id)
+            end
+            else nil,
+    }, rowChildren)
 end
 
 local function groupByWorkspace(entries)
@@ -162,14 +226,6 @@ local function groupByWorkspace(entries)
                 entries = {},
                 bestStatus = entry.status or "unknown",
                 bestPriority = STATUS_PRIORITY[entry.status] or 99,
-                counts = {
-                    blocked = 0,
-                    working = 0,
-                    done = 0,
-                    idle = 0,
-                    unknown = 0,
-                    shells = 0,
-                },
             }
             byName[name] = group
             table.insert(groups, group)
@@ -180,13 +236,6 @@ local function groupByWorkspace(entries)
         if priority < group.bestPriority then
             group.bestPriority = priority
             group.bestStatus = entry.status
-        end
-        if entry.status == "shell" then
-            group.counts.shells += 1
-        elseif group.counts[entry.status] ~= nil then
-            group.counts[entry.status] += 1
-        else
-            group.counts.unknown += 1
         end
     end
 
@@ -205,17 +254,13 @@ local function groupByWorkspace(entries)
     return groups
 end
 
-local function workspaceCard(group, isShellSection)
+local function workspaceCard(group)
     local workspaceLabel = group.name ~= "" and group.name or noctalia.tr("panel_workspace_unassigned")
-    local headerColor = if isShellSection
-        then "on_surface_variant"
-        else WORKSPACE_HEADER_COLORS[group.bestStatus] or "secondary"
-    local headerGlyph = if isShellSection then "terminal-2" else "layout-board"
-    local countColor = group.bestStatus == "blocked" and "error" or "on_surface_variant"
+    local headerColor = WORKSPACE_HEADER_COLORS[group.bestStatus] or "secondary"
 
     local cardChildren = {
         ui.row({ gap = 6, align = "center" }, {
-            ui.glyph({ name = headerGlyph, size = 14, color = headerColor }),
+            ui.glyph({ name = "layout-board", size = 14, color = headerColor }),
             ui.label({
                 text = workspaceLabel,
                 fontSize = 13,
@@ -224,19 +269,22 @@ local function workspaceCard(group, isShellSection)
                 flexGrow = 1,
                 maxLines = 1,
             }),
-            ui.label({
-                text = summaryText(group.counts),
-                fontSize = 11,
-                color = countColor,
-            }),
         }),
     }
 
     for _, entry in ipairs(group.entries) do
-        table.insert(cardChildren, entryRow(entry))
+        table.insert(cardChildren, entryRow(entry, false))
     end
 
     return ui.column({ gap = 4, padding = 8, radius = 8, fill = "surface_container/0.35" }, cardChildren)
+end
+
+local function shellsCard(shells)
+    local shellRows = {}
+    for _, entry in ipairs(shells) do
+        table.insert(shellRows, entryRow(entry, true))
+    end
+    return ui.column({ gap = 2, padding = 6, radius = 8, fill = "surface_container/0.35" }, shellRows)
 end
 
 local function renderOffline(state)
@@ -256,7 +304,6 @@ end
 
 render = function()
     local state = snapshot.state or "unknown"
-    local counts = type(snapshot.counts) == "table" and snapshot.counts or fallbackSnapshot().counts
     local headerChildren = {
         ui.glyph({ name = "terminal-2", size = 20, color = "primary" }),
         ui.label({ text = noctalia.tr("panel_title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
@@ -291,29 +338,33 @@ render = function()
     local shells = type(snapshot.shells) == "table" and snapshot.shells or {}
 
     if #agents > 0 then
-        table.insert(rows, ui.label({
-            text = noctalia.tr("panel_agents_section", { count = tostring(#agents) }),
-            fontSize = 12,
-            fontWeight = "bold",
-            color = "on_surface_variant",
-        }))
         for _, group in ipairs(groupByWorkspace(agents)) do
-            table.insert(rows, workspaceCard(group, false))
+            table.insert(rows, workspaceCard(group))
         end
     end
 
     if #shells > 0 then
+        local showShells = #agents == 0 or shellsExpanded
         if #agents > 0 then
-            table.insert(rows, ui.separator({}))
+            table.insert(rows, ui.button({
+                key = "toggle-shells",
+                glyph = if showShells then "chevron-down" else "chevron-right",
+                text = noctalia.tr("panel_shells_section", { count = tostring(#shells) }),
+                variant = "ghost",
+                contentAlign = "start",
+                controlSize = "sm",
+                onClick = "onToggleShellsClicked",
+            }))
+        else
+            table.insert(rows, ui.label({
+                text = noctalia.tr("panel_shells_section", { count = tostring(#shells) }),
+                fontSize = 12,
+                fontWeight = "bold",
+                color = "on_surface_variant",
+            }))
         end
-        table.insert(rows, ui.label({
-            text = noctalia.tr("panel_shells_section", { count = tostring(#shells) }),
-            fontSize = 12,
-            fontWeight = "bold",
-            color = "on_surface_variant",
-        }))
-        for _, group in ipairs(groupByWorkspace(shells)) do
-            table.insert(rows, workspaceCard(group, true))
+        if showShells then
+            table.insert(rows, shellsCard(shells))
         end
     end
 
@@ -325,16 +376,6 @@ render = function()
         }))
     end
 
-    local summaryCard = ui.row({ gap = 8, align = "center", padding = 8, radius = 8, fill = "surface_container/0.35" }, {
-        ui.label({
-            text = summaryText(counts),
-            fontSize = 12,
-            color = state == "blocked" and "error" or "on_surface",
-            flexGrow = 1,
-        }),
-    })
-
-    table.insert(children, summaryCard)
     table.insert(children, ui.scroll({ flexGrow = 1, gap = 8 }, rows))
     panel.render(ui.column({ flexGrow = 1, gap = 8, padding = 12 }, children))
 end
@@ -347,9 +388,30 @@ function onCloseClicked()
     panel.close()
 end
 
+function onToggleShellsClicked()
+    shellsExpanded = not shellsExpanded
+    render()
+end
+
+function onRowHover(state, key)
+    if state == "true" and type(key) == "string" and key ~= "" then
+        if hoveredKey ~= key then
+            hoveredKey = key
+            render()
+        end
+    elseif hoveredKey == key or key == nil or key == "" then
+        if hoveredKey ~= nil then
+            hoveredKey = nil
+            render()
+        end
+    end
+end
+
 function onOpen(_context)
     pendingSeq = nil
     errorKey = nil
+    shellsExpanded = false
+    hoveredKey = nil
     closeButton = noctalia.getSetting("shell.show_close_buttons") ~= false
     snapshot = noctalia.state.get("status") or fallbackSnapshot()
     noctalia.state.set("refresh", (noctalia.state.get("refresh") or 0) + 1)
@@ -358,6 +420,7 @@ end
 
 function onClose()
     pendingSeq = nil
+    hoveredKey = nil
 end
 
 noctalia.state.watch("actionResult", function(result)

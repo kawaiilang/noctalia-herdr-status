@@ -56,6 +56,9 @@ local noctalia = {
 }
 
 local barWidget = {
+    setVisible = function(value)
+        displayed.visible = value
+    end,
     setGlyph = function(value)
         displayed.glyph = value
     end,
