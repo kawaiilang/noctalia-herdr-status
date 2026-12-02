@@ -60,29 +60,6 @@ local function barText(state, counts)
     return noctalia.tr("bar_unknown")
 end
 
-local function agentSummary(counts)
-    local parts = {}
-    if (counts.blocked or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_blocked", { count = tostring(counts.blocked) }))
-    end
-    if (counts.working or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_working", { count = tostring(counts.working) }))
-    end
-    if (counts.done or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_done", { count = tostring(counts.done) }))
-    end
-    if (counts.idle or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_idle", { count = tostring(counts.idle) }))
-    end
-    if (counts.unknown or 0) > 0 then
-        table.insert(parts, noctalia.tr("count_unknown", { count = tostring(counts.unknown) }))
-    end
-    if #parts == 0 then
-        return "0"
-    end
-    return table.concat(parts, " · ")
-end
-
 local function render(value)
     local snapshot = type(value) == "table" and value or fallbackSnapshot()
     local state = COLORS[snapshot.state] and snapshot.state or "unknown"
@@ -94,12 +71,26 @@ local function render(value)
     barWidget.setText(barText(state, counts))
     barWidget.setColor(color)
     barWidget.setGlyphColor(color)
-    barWidget.setTooltip({
-        { noctalia.tr("tooltip_status"), noctalia.tr(if state == "unknown" and snapshot.running then "detail_agents_unknown" else "detail_" .. state) },
-        { noctalia.tr("tooltip_agents"), agentSummary(counts) },
-        { noctalia.tr("tooltip_shells"), tostring(counts.shells or 0) },
-        { noctalia.tr("tooltip_action"), noctalia.tr("tooltip_click_hint") },
-    })
+    local statusKey = "detail_" .. state
+    if state == "offline" then
+        statusKey = "tooltip_offline"
+    elseif state == "unknown" then
+        statusKey = if snapshot.running then "detail_agents_unknown" else "tooltip_unknown"
+    end
+    local rows = {
+        { noctalia.tr("tooltip_status"), noctalia.tr(statusKey) },
+    }
+    if type(counts.agents) == "number" then
+        table.insert(rows, { noctalia.tr("tooltip_agents"), tostring(counts.agents) })
+    end
+    for _, kind in { "blocked", "working", "done", "idle", "unknown" } do
+        if (counts[kind] or 0) > 0 then
+            table.insert(rows, { noctalia.tr("item_" .. kind), tostring(counts[kind]) })
+        end
+    end
+    table.insert(rows, { noctalia.tr("tooltip_shells"), tostring(counts.shells or 0) })
+    table.insert(rows, { noctalia.tr("tooltip_action"), noctalia.tr("tooltip_click_hint") })
+    barWidget.setTooltip(rows)
 end
 
 noctalia.state.watch("status", render)
